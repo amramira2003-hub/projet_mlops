@@ -1,0 +1,7 @@
+# Dépendances Deepchecks (environnement séparé Python 3.10 recommandé)
+deepchecks==0.18.1
+numpy<2.0
+pandas<2.2
+scikit-learn<1.4
+scipy<1.12
+jupyterlab

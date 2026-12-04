@@ -1,0 +1,121 @@
+// =====================================================================
+//  Pipeline ML (Olist) : validation -> dérive -> ré-entraînement ->
+//                        champion/challenger -> test de scénario bloquant ->
+//                        publication -> déclenchement déploiement
+// =====================================================================
+pipeline {
+    agent any
+
+    environment {
+        DAGSHUB_USER             = '<utilisateur-dagshub>'
+        DAGSHUB_REPO             = '<depot-dagshub>'
+        DAGSHUB_TOKEN            = credentials('dagshub-token')
+        MLFLOW_TRACKING_URI      = "https://dagshub.com/${DAGSHUB_USER}/${DAGSHUB_REPO}.mlflow"
+        MLFLOW_TRACKING_USERNAME = "${DAGSHUB_USER}"
+        MLFLOW_TRACKING_PASSWORD = credentials('dagshub-token')
+
+        API_URL                  = 'http://192.168.49.2:30080'
+        PUSHGATEWAY_URL          = 'http://192.168.49.2:30091'
+        ARTIFACTS_DEST           = '/shared-artifacts'
+        MIN_DETECTED             = '8'
+
+        // API_ADMIN_TOKEN       = credentials('delay-api-admin-token')
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                retry(3) { checkout scm }
+                sh 'rm -f artifacts/jenkins/*.txt artifacts/jenkins/*.json artifacts/jenkins/*.html'
+            }
+        }
+
+        stage('Setup Environment') {
+            steps {
+                sh '''
+                    . /opt/venv-delay/bin/activate
+                    dvc remote modify origin --local user "${DAGSHUB_USER}"
+                    dvc remote modify origin --local password "${DAGSHUB_TOKEN}"
+                    dvc pull data/raws/olist_reference.csv artifacts/preprocessing/ --jobs 1
+                    dvc pull data/raws/new_data.csv --jobs 1 || echo "Pas de new_data.csv dans le remote"
+                '''
+            }
+        }
+
+        stage('Data Validation') {
+            steps {
+                sh '. /opt/venv-delay/bin/activate && python3 jenkins/validate_data.py'
+            }
+        }
+
+        stage('Data Drift Detection') {
+            steps {
+                script {
+                    sh '. /opt/venv-delay/bin/activate && python3 jenkins/drift_detection.py'
+                    env.DRIFT_DETECTED = readFile('artifacts/jenkins/drift_result.txt').trim()
+                    echo "DRIFT_DETECTED = '${env.DRIFT_DETECTED}'"
+                }
+            }
+        }
+
+        stage('Continuous Training') {
+            when { expression { env.DRIFT_DETECTED == 'true' } }
+            steps {
+                sh '. /opt/venv-delay/bin/activate && python3 jenkins/train_model.py'
+            }
+        }
+
+        stage('Champion / Challenger') {
+            when { expression { env.DRIFT_DETECTED == 'true' } }
+            steps {
+                script {
+                    sh '. /opt/venv-delay/bin/activate && python3 jenkins/register_best_model.py'
+                    env.MODEL_PROMOTED = readFile('artifacts/jenkins/promotion.txt').trim()
+                    echo "MODEL_PROMOTED = '${env.MODEL_PROMOTED}'"
+                }
+            }
+        }
+
+        stage('Scenario Test') {
+            when { expression { env.DRIFT_DETECTED == 'true' } }
+            steps {
+                sh '. /opt/venv-delay/bin/activate && python3 test/test_delay_scenario.py'
+            }
+        }
+
+        stage('Publish Drift to Backend') {
+            steps {
+                sh '. /opt/venv-delay/bin/activate && python3 jenkins/publish_drift.py'
+            }
+        }
+
+        stage('Trigger Deploy Pipeline') {
+            when { expression { env.DRIFT_DETECTED == 'true' && env.MODEL_PROMOTED == 'true' } }
+            steps {
+                build job: 'delay-deploy-pipeline', wait: true
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts artifacts: 'artifacts/jenkins/*.html, artifacts/jenkins/*.json',
+                             allowEmptyArchive: true
+            sh '''
+                if mkdir -p "${ARTIFACTS_DEST}" 2>/dev/null; then
+                    cp -f artifacts/jenkins/drift_result.txt artifacts/jenkins/*.json \
+                          artifacts/jenkins/drift_report.html "${ARTIFACTS_DEST}/" 2>/dev/null || true
+                else
+                    echo "Dossier ${ARTIFACTS_DEST} non accessible : copie ignorée"
+                fi
+            '''
+        }
+        success {
+            sh '. /opt/venv-delay/bin/activate && python3 jenkins/push_metrics.py 1'
+        }
+        failure {
+            sh '. /opt/venv-delay/bin/activate && python3 jenkins/push_metrics.py 0'
+        }
+    }
+}

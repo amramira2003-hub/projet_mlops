@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: delay-backend
+  namespace: delay-detection
+  labels:
+    app: delay-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: delay-backend
+  template:
+    metadata:
+      labels:
+        app: delay-backend
+    spec:
+      containers:
+        - name: delay-backend
+          image: <compte-dockerhub>/delay-backend:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: backend-config
+          env:
+            - name: API_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: delay-api-secrets
+                  key: API_ADMIN_TOKEN
+                  optional: true
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: 8000
+            initialDelaySeconds: 40
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"

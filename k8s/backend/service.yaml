@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: delay-backend-service
+  namespace: delay-detection
+  labels:
+    app: delay-backend
+spec:
+  selector:
+    app: delay-backend
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000
+      targetPort: 8000
+      nodePort: 30080
+  type: NodePort

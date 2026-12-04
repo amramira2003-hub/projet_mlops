@@ -1,0 +1,48 @@
+# ====================================================================
+# Docker Compose - DelayGuard Olist (API + frontend), lancement local
+# Prérequis : artefacts produits par les notebooks 02-04 (ou dvc pull)
+# ====================================================================
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: delay_detection_api
+    ports:
+      - "8000:8000"
+    environment:
+      - MODEL_REGISTRY_DIR=/app/model_registry
+      - PROCESSORS_DIR=/app/artifacts/preprocessing
+      - PYTHONUNBUFFERED=1
+      - PROMETHEUS_URL=
+    networks:
+      - delay-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    container_name: delay_detection_frontend
+    ports:
+      - "3000:3000"
+    networks:
+      - delay-net
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  delay-net:
+    driver: bridge
+    name: delay_detection_network
